@@ -615,9 +615,10 @@
   <div class="modal-overlay" id="pasteModal">
     <div class="modal-sheet">
       <h3>📋 Paste Items</h3>
-      <p>One item per line — tab-separated: <b>Product Name &nbsp;[Tab]&nbsp; Qty</b><br>
-         e.g. <code>Milky Cube 250 pcs x16 Bucket	20</code></p>
-      <textarea id="pasteTextarea" placeholder="Jelly Guava 85 pcs x 40 box	10&#10;Milky Cube 250 pcs x 16 Bucket	20&#10;Mix Wafer 60 pcs x 28 box	30"></textarea>
+      <p>Two formats supported:<br>
+         <b>Simple:</b> <code>Product Name [Tab] Qty</code><br>
+         <b>Full (9 cols):</b> <code>Company [Tab] Segment [Tab] Product [Tab] Unit [Tab] Qty [Tab] Rate [Tab] DiscType [Tab] Disc [Tab] Amount</code></p>
+      <textarea id="pasteTextarea" placeholder="Milky Cube 250 pcs x 16 Bucket	20&#10;MY DREAM FOODS LIMITED	Jelly	Ice Cone Rs. 1/- 30x150 Pcs		10	91	%	0	27300"></textarea>
       <div id="pastePreview"></div>
       <div class="action-row" style="margin-top:14px; gap:10px;">
         <button class="btn btn-success" onclick="confirmPasteItems()">✅ Add All Matched</button>
@@ -1597,26 +1598,50 @@ document.addEventListener('input', function(e) {
 
   let html = '<div style="font-size:12px; line-height:1.8;">';
   lines.forEach(line => {
-    // Parse tab-separated: "Product Name\tQty"
+    const cols = line.split('\t');
+
+    // ── Full 9-column format: Company\tSegment\tProduct\tUnit\tQty\tRate\tDiscType\tDiscount\tAmount ──
+    if (cols.length >= 8) {
+      const company  = cols[0].trim();
+      const seg      = cols[1].trim();
+      const qProd    = cols[2].trim();
+      const unit     = cols[3].trim();
+      const qty      = parseInt(cols[4].trim()) || 0;
+      const rate     = parseFloat(cols[5].trim()) || 0;
+      const discType = cols[6].trim() || '%';
+      const disc     = parseFloat(cols[7].trim()) || 0;
+      if (!qProd || !qty) {
+        html += `<div class="paste-row-err">❌ ${line.substring(0,80)} — bad data</div>`;
+        _parsedPasteItems.push(null); return;
+      }
+      const match = fuzzyMatchProduct(qProd);
+      const prod  = match ? match.product : qProd;
+      const size  = match ? (Number(match.size) || 1) : 1;
+      const co    = company || (match ? match.company : '');
+      const sg    = seg    || (match ? match.segment : '');
+      const un    = unit || extractUnit(prod) || 'PCS';
+      html += `<div class="paste-row-ok">✅ ${prod} × ${qty}${rate ? ' @ ₹'+rate : ''}${disc ? ' −'+disc+discType : ''}</div>`;
+      _parsedPasteItems.push({ direct:true, qty, prod, seg:sg, company:co, unit:un, rate, discType, disc, size });
+      return;
+    }
+
+    // ── Simple format: "Product Name\tQty" ──
     let qty, qProd;
-    const tabIdx = line.indexOf('\t');
-    if (tabIdx !== -1) {
-      qProd = line.substring(0, tabIdx).trim();
-      qty   = parseInt(line.substring(tabIdx + 1).trim());
+    if (cols.length >= 2) {
+      qProd = cols[0].trim();
+      qty   = parseInt(cols[cols.length - 1].trim());
     } else {
-      // fallback: "qty cr product name"
       const m = line.trim().match(/^(\d+)\s*cr\s+(.+)$/i);
       if (m) { qty = parseInt(m[1]); qProd = m[2].trim(); }
     }
     if (!qProd || !qty || isNaN(qty)) {
       html += `<div class="paste-row-err">❌ ${line} — bad format</div>`;
-      return;
+      _parsedPasteItems.push(null); return;
     }
     const match = fuzzyMatchProduct(qProd);
     if (!match) {
       html += `<div class="paste-row-warn">⚠️ ${qProd} (qty ${qty}) — no match</div>`;
-      _parsedPasteItems.push(null);
-      return;
+      _parsedPasteItems.push(null); return;
     }
     const cr   = findClientRate(match.product);
     const rate = (cr && cr.rate > 0) ? cr.rate
@@ -1635,14 +1660,19 @@ function confirmPasteItems() {
   lines.forEach((line, i) => {
     const parsed = _parsedPasteItems[i];
     if (!parsed) { skipped++; return; }
-    const { qty, match, rate, disc } = parsed;
-    const seg  = match.segment || '';
-    const prod = match.product || '';
-    const size = Number(match.size) || 1;
-    const unit = extractUnit(prod) || 'PCS';
-    const co   = match.company  || '';
-    const amount = computeAmount(rate, qty, size, '%', disc || 0);
-    items.push({ company: co, seg, prod, unit, qty, rate, size, discType:'%', disc: disc||0, remarks:'', amount });
+    let company, seg, prod, unit, qty, rate, size, discType, disc, amount;
+    if (parsed.direct) {
+      ({ qty, prod, seg, company, unit, rate, discType, disc, size } = parsed);
+      amount = computeAmount(rate, qty, size, discType || '%', disc || 0);
+    } else {
+      const { match } = parsed;
+      qty = parsed.qty; rate = parsed.rate; disc = parsed.disc;
+      seg = match.segment || ''; prod = match.product || '';
+      size = Number(match.size) || 1; unit = extractUnit(prod) || 'PCS';
+      company = match.company || ''; discType = '%';
+      amount = computeAmount(rate, qty, size, '%', disc || 0);
+    }
+    items.push({ company, seg, prod, unit, qty, rate, size, discType: discType||'%', disc: disc||0, remarks:'', amount });
     added++;
   });
   document.getElementById('pasteModal').classList.remove('open');
